@@ -1,91 +1,171 @@
-"""  
-Neural Network Training Expert System  
+"""Neural Network Training Expert Advisor - Tkinter GUI.
 
-This application provides an interactive GUI for evaluating neural network   
-training parameters using an expert system built with CLIPS.  
+A rule-based expert system (CLIPS, via clipspy) that gives recommendations
+about a neural-network training run from a few summary metrics and
+hyper-parameters. It does not train or optimize a network itself.
 
-Dependencies:  
-- tkinter for GUI  
-- clips for expert system logic  
-"""  
+Run with:  python evaluate_neural_network_training.py
+"""
 
-import tkinter as tk  
-from tkinter import ttk  
-import clips  
+from __future__ import annotations
 
-def evaluate_model():  
-    """  
-    Evaluate the neural network model using CLIPS expert system.  
-    
-    Collects parameter values from GUI sliders, asserts facts in CLIPS,  
-    runs the expert system, and displays advice.  
-    """  
-    env = clips.Environment()  
+import logging
+import math
+import tkinter as tk
+from tkinter import messagebox, ttk
 
-    # Load CLIPS rules for evaluation  
-    env.load('evaluate_neural_network_training_1.CLP')  
-    
-    # Collect input parameters from GUI sliders  
-    input_params = {  
-        'accuracy': float(accuracy_slider.get()),  
-        'loss': float(loss_slider.get()),  
-        # ... (add other parameters)  
-    }  
+LOGGER = logging.getLogger(__name__)
 
-    # Assert performance facts to CLIPS environment  
-    env.assert_string(f'(performance ...)')  # Your existing assertion logic  
+WINDOW_TITLE = "Neural Network Training Expert Advisor (CLIPS)"
+FLOAT_RESOLUTION = 0.01
+LOG_RESOLUTION = 0.1  # step of log10(learning rate) on the slider
+PRIORITY_COLOURS = {3: "#b3261e", 2: "#a15c00", 1: "#2d5f8b"}
 
-    # Run expert system rules  
-    env.run()  
 
-    # Collect and display advice  
-    advice_list = [str(fact) for fact in env.facts() if fact.template.name == 'advice']  
-    advice_text.delete(1.0, tk.END)  
-    advice_text.insert(tk.END, '\n'.join(advice_list))  
+class ParameterSlider:
+    """A labelled slider with a live value read-out.
 
-def create_slider(label, row, from_, to, resolution, default):  
-    """  
-    Create a labeled slider for parameter input.  
-    
-    Args:  
-        label (str): Label for the slider  
-        row (int): Grid row position  
-        from_ (float): Minimum slider value  
-        to (float): Maximum slider value  
-        resolution (float): Slider step value  
-        default (float): Default slider position  
-    
-    Returns:  
-        tk.Scale: Created slider widget  
-    """  
-    tk.Label(root, text=label).grid(row=row, column=0, sticky=tk.W, padx=10, pady=5)  
-    slider = tk.Scale(root, from_=from_, to=to, orient=tk.HORIZONTAL, resolution=resolution)  
-    slider.set(default)  
-    slider.grid(row=row, column=1, padx=10, pady=5)  
-    return slider  
+    ``log_scale=True`` moves the slider over log10(value), which makes small
+    values such as learning rates (1e-6 ... 1) usable on a slider.
+    """
 
-# Create the main window
-root = tk.Tk()
-root.title("Neural Network Evaluator")
-root.geometry("600x700")
+    def __init__(self, parent: ttk.Frame, row: int, name: str, spec, log_scale: bool = False) -> None:
+        self.name = name
+        self.spec = spec
+        self.log_scale = log_scale
+        self._value_text = tk.StringVar()
 
-accuracy_slider = create_slider("Accuracy:", 0, 0.0, 1.0, 0.01, 0.5)
-loss_slider = create_slider("Loss:", 1, 0.0, 1.0, 0.01, 0.5)
-epochs_slider = create_slider("Epochs:", 2, 1, 100, 1, 10)
-train_accuracy_slider = create_slider("Training Accuracy:", 3, 0.0, 1.0, 0.01, 0.5)
-val_accuracy_slider = create_slider("Validation Accuracy:", 4, 0.0, 1.0, 0.01, 0.5)
-learning_rate_slider = create_slider("Learning Rate:", 5, 0.0001, 0.1, 0.0001, 0.001)
-batch_size_slider = create_slider("Batch Size:", 6, 16, 512, 16, 32)
-model_complexity_slider = create_slider("Model Complexity (Layers):", 7, 1, 30, 1, 5)
+        range_text = f"[{spec.minimum:g} - {spec.maximum:g}]"
+        ttk.Label(parent, text=f"{spec.label}:").grid(row=row, column=0, sticky=tk.W, padx=(10, 4), pady=4)
+        ttk.Label(parent, text=range_text, foreground="#666").grid(row=row, column=1, sticky=tk.W)
 
-# Create button to evaluate the model
-evaluate_button = ttk.Button(root, text="Evaluate Model", command=evaluate_model)
-evaluate_button.grid(row=8, column=0, columnspan=2, pady=20)
+        if log_scale:
+            low, high, resolution = math.log10(spec.minimum), math.log10(spec.maximum), LOG_RESOLUTION
+        else:
+            low, high = spec.minimum, spec.maximum
+            resolution = 1 if spec.is_integer else FLOAT_RESOLUTION
+        self._scale = tk.Scale(
+            parent,
+            from_=low,
+            to=high,
+            resolution=resolution,
+            orient=tk.HORIZONTAL,
+            length=260,
+            showvalue=False,
+            command=lambda _value: self._refresh_label(),
+        )
+        self._scale.grid(row=row, column=2, padx=6, pady=4)
+        ttk.Label(parent, textvariable=self._value_text, width=10).grid(row=row, column=3, sticky=tk.W)
+        self.reset()
 
-# Create text box to display advice
-tk.Label(root, text="Advice:").grid(row=9, column=0, sticky=tk.W, padx=10, pady=5)
-advice_text = tk.Text(root, height=10, width=70)
-advice_text.grid(row=10, column=0, columnspan=2, padx=10, pady=5)
+    def get(self) -> float:
+        raw = float(self._scale.get())
+        if self.log_scale:
+            return 10**raw
+        return int(round(raw)) if self.spec.is_integer else round(raw, 4)
 
-# Run the application
-root.mainloop()
+    def reset(self) -> None:
+        default = self.spec.default
+        self._scale.set(math.log10(default) if self.log_scale else default)
+        self._refresh_label()
+
+    def _refresh_label(self) -> None:
+        value = self.get()
+        self._value_text.set(f"{value:.1e}" if self.log_scale else f"{value:g}")
+
+
+class AdvisorApp:
+    """Main window: input sliders, action buttons and a recommendations panel."""
+
+    def __init__(self, root: tk.Tk, advisor, input_ranges: dict) -> None:
+        self.root = root
+        self.advisor = advisor
+        root.title(WINDOW_TITLE)
+        root.resizable(False, False)
+
+        inputs = ttk.LabelFrame(root, text="Training run parameters")
+        inputs.grid(row=0, column=0, padx=10, pady=(10, 4), sticky=tk.EW)
+        self.sliders = [
+            ParameterSlider(inputs, row, name, spec, log_scale=(name == "learning-rate"))
+            for row, (name, spec) in enumerate(input_ranges.items())
+        ]
+
+        buttons = ttk.Frame(root)
+        buttons.grid(row=1, column=0, pady=6)
+        ttk.Button(buttons, text="Evaluate training", command=self.evaluate).pack(side=tk.LEFT, padx=6)
+        ttk.Button(buttons, text="Reset", command=self.reset).pack(side=tk.LEFT, padx=6)
+
+        results = ttk.LabelFrame(root, text="Recommendations")
+        results.grid(row=2, column=0, padx=10, pady=(4, 10), sticky=tk.NSEW)
+        self.output = tk.Text(
+            results, height=14, width=78, wrap=tk.WORD, state=tk.DISABLED, font=("TkDefaultFont", 10)
+        )
+        scrollbar = ttk.Scrollbar(results, orient=tk.VERTICAL, command=self.output.yview)
+        self.output.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=6)
+        self.output.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0), pady=6)
+        for priority, colour in PRIORITY_COLOURS.items():
+            self.output.tag_configure(f"p{priority}", foreground=colour, font=("TkDefaultFont", 10, "bold"))
+        self._show_text("Set the parameters and press 'Evaluate training'.")
+
+    def read_inputs(self) -> dict[str, float]:
+        return {slider.name: slider.get() for slider in self.sliders}
+
+    def evaluate(self) -> None:
+        try:
+            advice_list = self.advisor.evaluate(self.read_inputs())
+        except ValueError as exc:  # expert_engine.ValidationError subclasses ValueError
+            messagebox.showerror("Invalid input", str(exc), parent=self.root)
+            return
+        except Exception as exc:  # CLIPS errors are reported, not swallowed
+            LOGGER.exception("Evaluation failed")
+            messagebox.showerror("Evaluation failed", f"The expert system raised an error:\n{exc}")
+            return
+        self._show_advice(advice_list)
+
+    def reset(self) -> None:
+        for slider in self.sliders:
+            slider.reset()
+        self._show_text("Parameters reset to defaults.")
+
+    def _show_text(self, text: str) -> None:
+        self.output.configure(state=tk.NORMAL)
+        self.output.delete("1.0", tk.END)
+        self.output.insert(tk.END, text)
+        self.output.configure(state=tk.DISABLED)
+
+    def _show_advice(self, advice_list: list) -> None:
+        self.output.configure(state=tk.NORMAL)
+        self.output.delete("1.0", tk.END)
+        if not advice_list:  # the rule base has a fallback rule, but stay defensive
+            self.output.insert(tk.END, "No recommendation was generated.")
+        for item in advice_list:
+            self.output.insert(tk.END, f"[{item.priority_label}] {item.category}: ", f"p{item.priority}")
+            self.output.insert(tk.END, f"{item.message}\n\n")
+        self.output.configure(state=tk.DISABLED)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    root = tk.Tk()
+    try:
+        # Imported here so a missing clipspy installation is shown in a dialog, not a traceback.
+        from expert_engine import INPUT_RANGES, ExpertAdvisor
+
+        advisor = ExpertAdvisor()
+    except Exception as exc:  # ImportError, missing rule file, CLIPS parse errors
+        LOGGER.exception("Could not start the expert system")
+        root.withdraw()
+        messagebox.showerror(
+            "Startup error",
+            f"Could not load the CLIPS expert system:\n{exc}\n\nInstall dependencies with:\n"
+            "pip install -r requirements.txt",
+        )
+        root.destroy()
+        return
+    AdvisorApp(root, advisor, INPUT_RANGES)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
