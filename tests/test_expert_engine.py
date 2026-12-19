@@ -188,3 +188,35 @@ def test_gui_evaluates_and_resets():
         assert "reset" in app.output.get("1.0", tk.END)
     finally:
         root.destroy()
+
+
+# --- regression tests from code review -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("train", "val", "expected", "absent"),
+    [
+        (0.65, 0.60, "underfitting", "mild-generalization-gap"),  # gap exactly 0.05
+        (0.90, 0.85, None, "mild-generalization-gap"),  # gap exactly 0.05 -> no gap advice
+        (0.80, 0.70, "mild-generalization-gap", "overfitting"),  # gap exactly 0.10
+    ],
+)
+def test_gap_thresholds_are_exact_for_decimal_inputs(advisor, train, val, expected, absent):
+    rules = fired(advisor, **{"training-accuracy": train, "validation-accuracy": val})
+    if expected:
+        assert expected in rules
+    assert absent not in rules
+
+
+def test_few_epochs_advice_not_given_while_overfitting(advisor):
+    rules = fired(advisor, epochs=5, **{"training-accuracy": 0.75, "validation-accuracy": 0.60})
+    assert "overfitting" in rules
+    assert "few-epochs-low-training-accuracy" not in rules
+
+
+@pytest.mark.parametrize(("batch", "lr"), [(8, 5e-6), (1024, 0.5)])
+def test_batch_size_advice_does_not_mention_learning_rate(advisor, batch, lr):
+    advice = advisor.evaluate({**HEALTHY, "batch-size": batch, "learning-rate": lr})
+    batch_messages = [a.message for a in advice if a.rule in {"small-batch-size", "large-batch-size"}]
+    assert batch_messages
+    assert all("learning rate" not in m for m in batch_messages)

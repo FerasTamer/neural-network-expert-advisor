@@ -62,7 +62,8 @@ Two templates define the data:
 
 ## Implemented rules
 
-The *generalization gap* is `training-accuracy − validation-accuracy`.
+The *generalization gap* is `training-accuracy − validation-accuracy`, rounded to 4 decimals by the
+`gap` deffunction so that decimal inputs (e.g. 0.65 − 0.60) compare exactly against the thresholds.
 
 | Rule | Condition | Priority | Recommendation (summary) |
 |---|---|---|---|
@@ -74,11 +75,11 @@ The *generalization gap* is `training-accuracy − validation-accuracy`.
 | `high-loss-with-high-learning-rate` | loss > 0.5 and LR > 0.01 | High | Decrease LR / use a schedule |
 | `high-loss-with-moderate-learning-rate` | loss > 0.5 and LR ≤ 0.01 | Medium | Train longer, check data, more capacity if underfitting |
 | `many-epochs-with-gap` | epochs > 50 and gap > 0.05 | Medium | Early stopping, keep best checkpoint |
-| `few-epochs-low-training-accuracy` | epochs < 10 and training acc. < 0.80 | Medium | Train for more epochs |
+| `few-epochs-low-training-accuracy` | epochs < 10, training acc. < 0.80 and gap ≤ 0.05 | Medium | Train for more epochs |
 | `very-high-learning-rate` | LR > 0.1 | Medium | Decrease LR |
 | `very-low-learning-rate` | LR < 1e-5 | Medium | Increase LR |
-| `small-batch-size` | batch < 16 | Low | Increase batch or lower LR |
-| `large-batch-size` | batch > 512 | Low | Decrease batch or scale LR with warm-up |
+| `small-batch-size` | batch < 16 | Low | Increase batch size |
+| `large-batch-size` | batch > 512 | Low | Consider a smaller batch |
 | `low-complexity-underfitting` | layers < 3 and underfitting | Medium | Add layers / neurons |
 | `high-complexity-overfitting` | layers > 20 and overfitting | Medium | Reduce depth or regularize more |
 | `no-issues-detected` | no other advice (salience −100) | Low | Reports that no rule matched |
@@ -87,8 +88,9 @@ Design decisions:
 
 - **Every threshold lies inside the GUI ranges**, and a test checks that each rule can actually fire with
   slider-reachable values.
-- **No contradictory advice:** "increase capacity" and "reduce capacity" depend on mutually exclusive gap
-  ranges, and the two high-loss rules split on the learning rate.
+- **Avoiding contradictory advice:** "increase capacity" and "reduce capacity" depend on mutually exclusive
+  gap ranges, "train for more epochs" is not given while overfitting, the two high-loss rules split on the
+  learning rate, and batch-size rules do not give learning-rate advice. Tests check these cases.
 - **Predictable execution:** all diagnostic rules have the default salience; only the fallback rule has a
   lower salience so it runs last and only when nothing else matched. Output order is determined by the
   `priority` slot, not by rule firing order.
@@ -163,7 +165,7 @@ Output (as produced by the application, see the screenshot above):
        regularization.
 [MEDIUM] result: Evaluation accuracy 0.78 is below the 0.80 target. See the specific diagnostics for
        likely causes.
-[MEDIUM] schedule: More than 50 epochs with a growing generalization gap. Use early stopping on
+[MEDIUM] schedule: More than 50 epochs with a large generalization gap. Use early stopping on
        validation loss and keep the best checkpoint.
 ```
 
@@ -175,10 +177,18 @@ With the default values the rule base reports *"No issues detected by the rule b
 from expert_engine import ExpertAdvisor
 
 advisor = ExpertAdvisor()
-for advice in advisor.evaluate({
-    "accuracy": 0.7, "loss": 1.2, "training-accuracy": 0.6, "validation-accuracy": 0.58,
-    "epochs": 5, "learning-rate": 0.001, "batch-size": 32, "model-complexity": 2,
-}):
+for advice in advisor.evaluate(
+    {
+        "accuracy": 0.7,
+        "loss": 1.2,
+        "training-accuracy": 0.6,
+        "validation-accuracy": 0.58,
+        "epochs": 5,
+        "learning-rate": 0.001,
+        "batch-size": 32,
+        "model-complexity": 2,
+    }
+):
     print(advice.priority_label, advice.category, advice.message)
 ```
 
